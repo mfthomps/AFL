@@ -346,13 +346,15 @@ enum {
 
 /* Execution status fault codes */
 
+/* MFT add FAULT_CLOSED reflects FD was closed and AFL_STOP_ON_CLOSE set */
 enum {
   /* 00 */ FAULT_NONE,
   /* 01 */ FAULT_TMOUT,
   /* 02 */ FAULT_CRASH,
   /* 03 */ FAULT_ERROR,
   /* 04 */ FAULT_NOINST,
-  /* 05 */ FAULT_NOBITS
+  /* 05 */ FAULT_NOBITS,
+  /* 06 */ FAULT_CLOSED
 };
 
 /* RESim network functinos */  
@@ -2466,6 +2468,9 @@ static u8 run_resim(u32 timeout){
   }else if(resim_status == 2){
       fprintf(resim_dbg, "Got hang status on iteration %d\n", iterations);
       return FAULT_TMOUT;
+  }else if(resim_status == 3){
+      //fprintf(resim_dbg, "Got hang status on iteration %d\n", iterations);
+      return FAULT_CLOSED;
   }else{ 
      return 0;
   }
@@ -2870,6 +2875,9 @@ static u8 calibrate_case(char** argv, struct queue_entry* q, u8* use_mem,
     fault = run_target(argv, use_tmout);
     if(fault == FAULT_CRASH){
       fprintf(resim_dbg, "crash in calibrate\n");
+    }
+    if(fault == FAULT_CLOSED){
+      fault = FAULT_NONE;
     }
     /* stop_soon is set by the handler for Ctrl+C. When it's pressed,
        we want to bail out quickly. */
@@ -3416,7 +3424,7 @@ static void write_crash_readme(void) {
    save or queue the input test case for further analysis if so. Returns 1 if
    entry is saved, 0 otherwise. */
 
-static u8 save_if_interesting(char** argv, void* mem, u32 len, u8 fault) {
+static u8 save_if_interesting(char** argv, void* mem, u32 len, u8 fault, u8 closed) {
 
   u8  *fn = "";
   u8  hnb;
@@ -3438,9 +3446,13 @@ static u8 save_if_interesting(char** argv, void* mem, u32 len, u8 fault) {
     }    
 
 #ifndef SIMPLE_FILES
-
-    fn = alloc_printf("%s/queue/id:%06u,%s", out_dir, queued_paths,
+    if( closed == 1){
+        fn = alloc_printf("%s/queue/id:%06u,%s,closed", out_dir, queued_paths,
                       describe_op(hnb));
+    }else{
+        fn = alloc_printf("%s/queue/id:%06u,%s", out_dir, queued_paths,
+                      describe_op(hnb));
+    }
 
 #else
 
@@ -3512,6 +3524,9 @@ static u8 save_if_interesting(char** argv, void* mem, u32 len, u8 fault) {
         u8 new_fault;
         write_to_testcase(mem, len);
         new_fault = run_target(argv, hang_tmout);
+        if(fault == FAULT_CLOSED){
+          fault = FAULT_NONE;
+        }
         if(fault == FAULT_CRASH){
           fprintf(resim_dbg, "crash in rehang\n");
         }
@@ -4836,6 +4851,9 @@ static u8 trim_case(char** argv, struct queue_entry* q, u8* in_buf) {
       write_with_gap(in_buf, q->len, remove_pos, trim_avail);
 
       fault = run_target(argv, exec_tmout);
+      if(fault == FAULT_CLOSED){
+          fault = FAULT_NONE;
+      }
       if(fault == FAULT_CRASH){
           fprintf(resim_dbg, "crash in trim\n");
       }
@@ -4921,6 +4939,7 @@ abort_trimming:
 EXP_ST u8 common_fuzz_stuff(char** argv, u8* out_buf, u32 len) {
 
   u8 fault;
+  u8 closed = 0;
 
   if (post_handler) {
 
@@ -4932,7 +4951,11 @@ EXP_ST u8 common_fuzz_stuff(char** argv, u8* out_buf, u32 len) {
   write_to_testcase(out_buf, len);
 
   fault = run_target(argv, exec_tmout);
-   if(fault == FAULT_CRASH){
+  if(fault == FAULT_CLOSED){
+      fault = FAULT_NONE;
+      closed = 1;
+  }
+  if(fault == FAULT_CRASH){
       fprintf(resim_dbg, "crash in common fuzz\n");
   }
 
@@ -4960,7 +4983,7 @@ EXP_ST u8 common_fuzz_stuff(char** argv, u8* out_buf, u32 len) {
 
   /* This handles FAULT_ERROR for us: */
 
-  queued_discovered += save_if_interesting(argv, out_buf, len, fault);
+  queued_discovered += save_if_interesting(argv, out_buf, len, fault, closed);
 
   if (!(stage_cur % stats_update_freq) || stage_cur + 1 == stage_max)
     show_stats();
@@ -7070,11 +7093,16 @@ static void sync_fuzzers(char** argv) {
         write_to_testcase(mem, st.st_size);
 
         fault = run_target(argv, exec_tmout);
+        u8 closed = 0;
+        if(fault == FAULT_CLOSED){
+            fault = FAULT_NONE;
+            closed = 1;
+        }
 
         if (stop_soon) return;
 
         syncing_party = sd_ent->d_name;
-        queued_imported += save_if_interesting(argv, mem, st.st_size, fault);
+        queued_imported += save_if_interesting(argv, mem, st.st_size, fault, closed);
         syncing_party = 0;
 
         munmap(mem, st.st_size);
