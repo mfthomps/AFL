@@ -2847,6 +2847,12 @@ static u8 calibrate_case(char** argv, struct queue_entry* q, u8* use_mem,
 
   stage_name = "calibration";
   stage_max  = fast_cal ? 3 : CAL_CYCLES;
+  if(from_queue > 0){
+     u8* fn = strrchr(q->fname, '/') + 1;
+     if(strstr(fn, "id:")){
+         stage_max = 1;
+     }
+  }
 
   /* Make sure the forkserver is up before we do anything, and let's not
      count its spin-up time toward binary calibration. */
